@@ -9,14 +9,19 @@ await fs.ensureDir(adbDir)
 
 const platformToolsPath = resolve(
   adbDir,
-  `platform-tools-latest-${isWindows ? 'windows' : 'darwin'}.zip`
+  `platform-tools-latest-${isWindows ? 'windows' : isMac ? 'darwin' : 'linux'}.zip`
 )
 const platformToolsDir = resolve(adbDir, 'platform-tools')
 const downloadUrl = `https://dl.google.com/android/repository/platform-tools-latest-${
   isWindows ? 'windows' : isMac ? 'darwin' : 'linux'
 }.zip`
 await $`curl -Lk ${downloadUrl} > ${platformToolsPath}`
-await $`unzip -o ${platformToolsPath} -d ${adbDir}`
+// Windows Git Bash 未预装 unzip，改用系统自带 bsdtar 解压 zip
+if (isWindows) {
+  await $`tar -xf ${platformToolsPath} -C ${adbDir}`
+} else {
+  await $`unzip -o ${platformToolsPath} -d ${adbDir}`
+}
 await fs.remove(platformToolsPath)
 
 let files = ['adb']
