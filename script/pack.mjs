@@ -6,8 +6,14 @@ cd('dist')
 
 const pkg = await fs.readJson('package.json')
 
+const args = process.argv.slice(2)
+
 let publishChannel = '${productName}-latest'
-if (isMac && process.arch !== 'arm64') {
+if (
+  isMac &&
+  (args.includes('--x64') ||
+    (!args.includes('--arm64') && process.arch !== 'arm64'))
+) {
   publishChannel = '${productName}-latest-${arch}'
 }
 
@@ -105,7 +111,6 @@ if (isWindows) {
   }
 }
 
-const args = process.argv.slice(2)
 const buildOptions = { config }
 
 if (args.includes('--win')) {
@@ -114,6 +119,8 @@ if (args.includes('--win')) {
   buildOptions.targets = Platform.LINUX.createTarget('AppImage', Arch.x64)
 } else if (args.includes('--arm64')) {
   buildOptions.targets = Platform.MAC.createTarget('dmg', Arch.arm64)
+} else if (args.includes('--x64')) {
+  buildOptions.targets = Platform.MAC.createTarget('dmg', Arch.x64)
 }
 
 await builder.build(buildOptions)
