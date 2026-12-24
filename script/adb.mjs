@@ -16,9 +16,10 @@ const downloadUrl = `https://dl.google.com/android/repository/platform-tools-lat
   isWindows ? 'windows' : isMac ? 'darwin' : 'linux'
 }.zip`
 await $`curl -Lk ${downloadUrl} > ${platformToolsPath}`
-// Windows Git Bash 未预装 unzip，改用系统自带 bsdtar 解压 zip
+// Windows Git Bash 未预装 unzip 且 GNU tar 会把盘符 D: 解析为远程主机，改用 PowerShell Expand-Archive 解压
 if (isWindows) {
-  await $`tar -xf ${platformToolsPath} -C ${adbDir}`
+  const psCommand = `Expand-Archive -LiteralPath '${platformToolsPath}' -DestinationPath '${adbDir}' -Force`
+  await $`powershell -NoProfile -NonInteractive -Command ${psCommand}`
 } else {
   await $`unzip -o ${platformToolsPath} -d ${adbDir}`
 }
