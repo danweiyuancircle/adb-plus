@@ -29,7 +29,7 @@ export default observer(function Toolbar() {
   async function toggleFullscreen() {
     const video = await scrcpyClient.getVideo()
 
-    fullscreen.toggle(video.decoder.renderer.element.parentElement)
+    fullscreen.toggle(video.element.parentElement)
   }
 
   function inputKey(keyCode: AndroidKeyCode) {

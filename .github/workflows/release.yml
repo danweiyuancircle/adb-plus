@@ -105,9 +105,10 @@ jobs:
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          NOTES=$(awk -v tag="$TAG" '
+          VER="${TAG#v}"
+          NOTES=$(awk -v tag="$TAG" -v ver="$VER" '
             BEGIN { printing=0 }
-            $0 ~ "^## " tag "( |$)" { printing=1; print; next }
+            $0 ~ "^## (\\[?" tag "\\]?|\\[?" ver "\\]?)( |$)" { printing=1; print; next }
             printing && /^## / { exit }
             printing { print }
           ' CHANGELOG.md)

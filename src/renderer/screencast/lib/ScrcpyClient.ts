@@ -5,7 +5,7 @@ import lpad from 'licia/lpad'
 import Emitter from 'licia/Emitter'
 import log from 'share/common/log'
 import {
-  ScrcpyOptions3_1,
+  ScrcpyOptions3_3_3,
   ScrcpyVideoCodecId,
   ScrcpyAudioCodec,
   ScrcpyControlMessageWriter,
@@ -15,6 +15,7 @@ import {
   AndroidKeyEventAction,
   AndroidKeyCode,
   ScrcpyMediaStreamDataPacket,
+  ScrcpyMediaStreamPacket,
 } from '@yume-chan/scrcpy'
 import {
   InspectStream,
@@ -27,7 +28,10 @@ import {
 } from '@yume-chan/stream-extra'
 import {
   WebCodecsVideoDecoder,
+  WebGLVideoFrameRenderer,
+  BitmapVideoFrameRenderer,
   InsertableStreamVideoFrameRenderer,
+  VideoFrameRenderer,
 } from '@yume-chan/scrcpy-decoder-webcodecs'
 import { Float32PcmPlayer } from '@yume-chan/pcm-player'
 import { getUint32BigEndian } from '@yume-chan/no-data-view'
@@ -45,17 +49,54 @@ import isUndef from 'licia/isUndef'
 
 const logger = log('ScrcpyClient')
 
+type VideoRenderElement = HTMLCanvasElement | HTMLVideoElement
+
+/**
+ * 优先使用 Canvas 渲染链路（WebGL → Bitmap），规避 Electron/Chromium 下
+ * MediaStreamTrackGenerator + video 元素的黑屏兼容问题；两者不可用时再降级。
+ */
+function createVideoRenderer(): {
+  renderer: VideoFrameRenderer
+  element: VideoRenderElement
+} {
+  if (WebGLVideoFrameRenderer.isSupported) {
+    try {
+      const canvas = document.createElement('canvas')
+      const renderer = new WebGLVideoFrameRenderer(canvas)
+      logger.info('use webgl video renderer')
+      return { renderer, element: canvas }
+    } catch (e) {
+      logger.warn('webgl renderer init failed, fallback to bitmap', e)
+    }
+  }
+
+  if (typeof createImageBitmap !== 'undefined') {
+    try {
+      const canvas = document.createElement('canvas')
+      const renderer = new BitmapVideoFrameRenderer(canvas)
+      logger.info('use bitmap video renderer')
+      return { renderer, element: canvas }
+    } catch (e) {
+      logger.warn('bitmap renderer init failed, fallback to insertable stream', e)
+    }
+  }
+
+  const renderer = new InsertableStreamVideoFrameRenderer()
+  logger.info('use insertable stream video renderer')
+  return { renderer, element: renderer.element }
+}
+
 export default class ScrcpyClient extends Emitter {
   private deviceId: string
   private server?: net.Server
   private video: any
   private audio: any
   private control: any
-  private options: ScrcpyOptions3_1
+  private options: ScrcpyOptions3_3_3<true>
   private readiness = new Readiness()
   private recorder = new Recorder()
   private keyboard = new Keyboard(this)
-  constructor(deviceId: string, options: ScrcpyOptions3_1) {
+  constructor(deviceId: string, options: ScrcpyOptions3_3_3<true>) {
     super()
 
     this.options = options
@@ -78,6 +119,9 @@ export default class ScrcpyClient extends Emitter {
     document.removeEventListener('keydown', this.keyboard.down)
     document.removeEventListener('keyup', this.keyboard.up)
 
+    if (this.video?.decoder) {
+      this.video.decoder.dispose()
+    }
     if (this.server) {
       this.server.close()
     }
@@ -138,7 +182,10 @@ export default class ScrcpyClient extends Emitter {
       // video socket is the first connection
       if (!this.video) {
         this.video = {}
-        this.createVideo(socketToReadableStream(socket))
+        this.createVideo(socketToReadableStream(socket)).catch((e) => {
+          logger.error('createVideo failed', e)
+          this.emit('error', e)
+        })
         socket.on('close', () => this.emit('close'))
         return
       }
@@ -216,13 +263,19 @@ export default class ScrcpyClient extends Emitter {
     logger.info('video metadata', metadata)
     this.recorder.videoMetadata = metadata
 
-    let codec: any = 0
+    let codec: ScrcpyVideoCodecId
     switch (metadata.codec) {
-      case ScrcpyVideoCodecId.H264:
+      case ScrcpyVideoCodecId.H265:
+        codec = ScrcpyVideoCodecId.H265
+        break
+      case ScrcpyVideoCodecId.AV1:
+        codec = ScrcpyVideoCodecId.AV1
+        break
+      default:
         codec = ScrcpyVideoCodecId.H264
         break
     }
-    const renderer = new InsertableStreamVideoFrameRenderer()
+    const { renderer, element } = createVideoRenderer()
     const decoder = new WebCodecsVideoDecoder({
       codec,
       renderer,
@@ -232,8 +285,13 @@ export default class ScrcpyClient extends Emitter {
       stream: stream
         .pipeThrough(options.createMediaStreamTransformer())
         .pipeThrough(
-          new InspectStream((packet) => {
-            this.recorder.addVideoPacket(packet)
+          new InspectStream<ScrcpyMediaStreamPacket>((packet) => {
+            // 隔离录制器解析异常，避免非录制状态下分片 SPS/PPS 中断主视频流
+            try {
+              this.recorder.addVideoPacket(packet)
+            } catch (e) {
+              logger.warn('recorder addVideoPacket failed', e)
+            }
             if (packet.type === 'configuration') {
               logger.info('video configuration', packet.data)
             }
@@ -241,17 +299,20 @@ export default class ScrcpyClient extends Emitter {
         ),
       metadata,
       decoder,
+      element,
     }
 
-    this.bindVideoEvent(renderer.element)
+    this.bindVideoEvent(element)
 
     logger.info('video ready')
     this.readiness.signal('video')
   }
-  private bindVideoEvent(el: HTMLVideoElement) {
+  private bindVideoEvent(el: VideoRenderElement) {
     logger.info('bind video event')
+    el.tabIndex = 0
+    const target: HTMLElement = el
 
-    el.addEventListener('pointerdown', (e) => {
+    target.addEventListener('pointerdown', (e) => {
       el.focus()
       if (e.button === 0) {
         this.injectTouch(el, e)
@@ -259,8 +320,8 @@ export default class ScrcpyClient extends Emitter {
         this.injectKeyCode(e)
       }
     })
-    el.addEventListener('pointermove', (e) => this.injectTouch(el, e))
-    el.addEventListener('pointerup', (e) => {
+    target.addEventListener('pointermove', (e) => this.injectTouch(el, e))
+    target.addEventListener('pointerup', (e) => {
       if (e.button === 0) {
         this.injectTouch(el, e)
       } else {
@@ -268,7 +329,7 @@ export default class ScrcpyClient extends Emitter {
       }
     })
 
-    el.addEventListener('wheel', (e) => this.injectScroll(el, e))
+    target.addEventListener('wheel', (e) => this.injectScroll(el, e))
 
     document.addEventListener('keydown', this.keyboard.down)
     document.addEventListener('keyup', this.keyboard.up)
@@ -296,9 +357,13 @@ export default class ScrcpyClient extends Emitter {
       })
     }
   }
-  private injectScroll(el: HTMLVideoElement, e: WheelEvent) {
+  private injectScroll(el: VideoRenderElement, e: WheelEvent) {
     e.preventDefault()
     e.stopPropagation()
+
+    if (!el.width || !el.height) {
+      return
+    }
 
     if (this.control) {
       const controller: ScrcpyControlMessageWriter = this.control.controller
@@ -310,9 +375,9 @@ export default class ScrcpyClient extends Emitter {
       })
     }
   }
-  private getPointer(el: HTMLVideoElement, clientX: number, clientY: number) {
-    const screenWidth = el.width
-    const screenHeight = el.height
+  private getPointer(el: VideoRenderElement, clientX: number, clientY: number) {
+    const videoWidth = el.width
+    const videoHeight = el.height
 
     const rect = el.getBoundingClientRect()
 
@@ -322,14 +387,14 @@ export default class ScrcpyClient extends Emitter {
       x: 0,
       y: 0,
     }
-    if (screenWidth / screenHeight < rect.width / rect.height) {
+    if (videoWidth / videoHeight < rect.width / rect.height) {
       videoRect.height = rect.height
-      videoRect.width = videoRect.height * (screenWidth / screenHeight)
+      videoRect.width = videoRect.height * (videoWidth / videoHeight)
       videoRect.x = rect.x + (rect.width - videoRect.width) / 2
       videoRect.y = rect.y
     } else {
       videoRect.width = rect.width
-      videoRect.height = videoRect.width * (screenHeight / screenWidth)
+      videoRect.height = videoRect.width * (videoHeight / videoWidth)
       videoRect.x = rect.x
       videoRect.y = rect.y + (rect.height - videoRect.height) / 2
     }
@@ -337,19 +402,23 @@ export default class ScrcpyClient extends Emitter {
     const percentageX = clamp((clientX - videoRect.x) / videoRect.width, 0, 1)
     const percentageY = clamp((clientY - videoRect.y) / videoRect.height, 0, 1)
 
-    const pointerX = percentageX * screenWidth
-    const pointerY = percentageY * screenHeight
+    const pointerX = percentageX * videoWidth
+    const pointerY = percentageY * videoHeight
 
     return {
-      screenWidth,
-      screenHeight,
+      videoWidth,
+      videoHeight,
       pointerX,
       pointerY,
     }
   }
-  private injectTouch(el: HTMLVideoElement, e: PointerEvent) {
+  private injectTouch(el: VideoRenderElement, e: PointerEvent) {
     e.preventDefault()
     e.stopPropagation()
+
+    if (!el.width || !el.height) {
+      return
+    }
 
     const target = e.currentTarget as HTMLElement
     target.setPointerCapture(e.pointerId)
@@ -462,7 +531,7 @@ export default class ScrcpyClient extends Emitter {
     )
 
     options.clipboard!.pipeTo(
-      new WritableStream({
+      new WritableStream<string>({
         write: (content) => {
           navigator.clipboard.writeText(content)
         },
@@ -486,13 +555,13 @@ export default class ScrcpyClient extends Emitter {
           const result = await buffered.readExactly(1)
           type = result[0]!
         } catch {
-          this.options.endDeviceMessageStream()
+          this.options.deviceMessageParsers.close()
           break
         }
-        await this.options.parseDeviceMessage(type, buffered)
+        await this.options.deviceMessageParsers.parse(type, buffered)
       }
     } catch (e) {
-      this.options.endDeviceMessageStream(e)
+      this.options.deviceMessageParsers.error(e)
       buffered.cancel(e).catch(() => {})
     }
   }

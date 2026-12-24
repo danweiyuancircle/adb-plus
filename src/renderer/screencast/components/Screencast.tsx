@@ -6,27 +6,41 @@ import endWith from 'licia/endWith'
 import { LoadingBar } from 'share/renderer/components/loading'
 import { installPackages } from '../../lib/util'
 import { t } from 'common/util'
+import log from 'share/common/log'
+
+const logger = log('Screencast')
 
 export default observer(function Screencast() {
   const { device, scrcpyClient } = store
   const screenContainerRef = useRef<HTMLDivElement>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [showTip, setShowTip] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
 
   useEffect(() => {
     preload.setTitle(device.name)
 
+    const onError = (e: unknown) => {
+      logger.error('scrcpy video error', e)
+      setIsLoading(false)
+      setErrorMsg(e instanceof Error ? e.message : String(e))
+    }
+    scrcpyClient.on('error', onError)
+
     async function start() {
       const video = await scrcpyClient.getVideo()
-      video.stream.pipeTo(video.decoder.writable)
-      screenContainerRef.current!.appendChild(video.decoder.renderer.element)
+      screenContainerRef.current!.appendChild(video.element)
+      video.stream.pipeTo(video.decoder.writable).catch(onError)
       setIsLoading(false)
       setShowTip(true)
       setTimeout(() => setShowTip(false), 5000)
     }
-    start()
+    start().catch(onError)
 
-    return () => scrcpyClient.destroy()
+    return () => {
+      scrcpyClient.off('error', onError)
+      scrcpyClient.destroy()
+    }
   }, [])
 
   async function onDrop(e: React.DragEvent) {
@@ -52,6 +66,7 @@ export default observer(function Screencast() {
       onDragOver={(e) => e.preventDefault()}
     >
       {isLoading && <LoadingBar />}
+      {errorMsg && <div className={Style.error}>{errorMsg}</div>}
       {showTip && (
         <div className={Style.tip}>{t('keyboardControlTip')}</div>
       )}

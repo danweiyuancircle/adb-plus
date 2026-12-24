@@ -1,3 +1,9 @@
+## [1.20.1] - 2026-12-24
+
+* fix: upgrade scrcpy-server to v3.3.4 and @yume-chan/scrcpy packages to v2.x for better Android 14+ compatibility
+* fix: switch screencast video renderer to Canvas (WebGL/Bitmap) with fallback to avoid black screen with audio only
+* fix: isolate video recorder packet parsing errors and surface screencast decode errors in UI
+
 ## v1.20.0 (4 Aug 2026)
 
 * feat: APK signing with reusable keystore profiles

@@ -2,7 +2,7 @@ import BaseStore from 'share/renderer/store/BaseStore'
 import { IDevice } from 'common/types'
 import { action, makeObservable, observable, runInAction, toJS } from 'mobx'
 import ScrcpyClient from './lib/ScrcpyClient'
-import { ScrcpyOptions3_1 } from '@yume-chan/scrcpy'
+import { ScrcpyOptions3_3_3 } from '@yume-chan/scrcpy'
 import defaults from 'licia/defaults'
 
 class Store extends BaseStore {
@@ -65,7 +65,7 @@ class Store extends BaseStore {
 
       this.scrcpyClient = new ScrcpyClient(
         device.id,
-        new ScrcpyOptions3_1({
+        new ScrcpyOptions3_3_3({
           audio: true,
           videoBitRate: settings.videoBitRate,
           maxSize: settings.maxSize,
